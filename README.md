@@ -32,6 +32,20 @@ API and no API keys.
 Limitations: OCR reads the printed title, so heavy glare, foil sheen, very stylised or non-English titles, and some
 showcase/borderless frames may need a second try, the "similar cards" picker or typing the name.
 
+## Life Counter
+
+**Life Counter** in the menu (`/life`) tracks life for 2, 4, 6 or 8 players. It needs no login and no server: the game is saved in the
+browser's local storage, so a refresh keeps it.
+
+- Player-count buttons (2 / 4 / 6 / 8) at the top; switching, changing the starting life or resetting asks for confirmation if a game is in progress.
+- Commander starting life is 40, with a quick 20-life option and a Reset button.
+- 2 players face each other (stacked); 4, 6 and 8 use a two-column grid. Panels on the far side of the table are rotated 180° so each player can read their own.
+- Big − / + tap areas change life by 1; press and hold for about half a second to change by 5. A running-change badge (e.g. −2, +3) shows briefly.
+- Tap a player's name or life total to edit the name, pick one of 8 colors, adjust life by ±1/±5/±10, track poison (10 is lethal) and commander damage
+  from each opponent (21 from one commander is lethal; commander damage also lowers life), or concede.
+- Players at 0 life, 10 poison, 21 commander damage or conceded are marked **Out**.
+- "First player" picks a random player, a sun button keeps the screen awake where the browser supports the Wake Lock API, and a full-screen button is shown where supported.
+
 ## Run locally
 
 ```bash

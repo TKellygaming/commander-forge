@@ -27,6 +27,7 @@ export function Nav() {
     { href: "/decks", label: "My Decks" },
     { href: "/meta", label: "Bracket Check" },
     { href: "/scanner", label: "Card Scanner" },
+    { href: "/life", label: "Life Counter" },
   ];
 
   const isActive = (href: string) =>
