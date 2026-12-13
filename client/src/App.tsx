@@ -10,6 +10,7 @@ import Home from "@/pages/home";
 import MyDecks from "@/pages/my-decks";
 import MetaStats from "@/pages/meta-stats";
 import Privacy from "@/pages/privacy";
+import Scanner from "@/pages/scanner";
 
 function Router() {
   return (
@@ -18,6 +19,7 @@ function Router() {
       <Route path="/deck/:id">{(params) => <Home key={params.id} deckId={params.id} />}</Route>
       <Route path="/decks" component={MyDecks} />
       <Route path="/meta" component={MetaStats} />
+      <Route path="/scanner" component={Scanner} />
       <Route path="/privacy" component={Privacy} />
       <Route component={NotFound} />
     </Switch>

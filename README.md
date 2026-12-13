@@ -7,6 +7,31 @@ missing cards to TCGplayer, Card Kingdom or Cardmarket.
 Stack: React 19 + Vite + Tailwind + shadcn/Radix + wouter (client), Express + Passport + Drizzle ORM +
 Postgres (server, with an in-memory fallback for local development).
 
+## Card Scanner
+
+Open **Card Scanner** in the menu (`/scanner`) to identify real cards with your camera. Everything is free: no paid
+API and no API keys.
+
+- **Camera**: press *Start camera* (the rear camera is preferred on phones), line the card's name up with the highlighted box
+  inside the card-shaped guide and press *Scan card*, or switch on *Auto-scan*. The camera needs HTTPS (or `localhost`);
+  permission errors show a clear message.
+- **Fallbacks**: *Choose or take a photo* works when the camera is denied or unavailable (including iOS Safari), and you can
+  always type the card name.
+- **How it works**: the title bar is cropped, cleaned up (grayscale, contrast stretch, thresholding, outline removal) and read
+  with [Tesseract.js](https://github.com/naptha/tesseract.js) **inside your browser** – photos never leave your device. The
+  OCR engine is lazy-loaded the first time you scan, and its worker, wasm core and English model are self-hosted from
+  `/ocr/*` (copied from `node_modules` by a small Vite plugin in `vite.config.ts`). Only the recognised text is sent to
+  `GET /api/cards/match`, which asks Scryfall (fuzzy name match, then autocomplete) with the `CommanderForge/1.0` user agent.
+  Server-side Scryfall requests are spaced ≥110 ms apart and the route is rate limited per IP.
+- **Results**: card image, name, type, USD/EUR price, a confidence note and alternates to pick from when unsure.
+- **Actions**: keep cards in a session *Scanned cards* list with running USD/EUR totals, export it as `.txt` (`1 Sol Ring`
+  lines) or copy it, and add cards to any of your decks (signed in). Adding follows the Builder rules: Commander-legal,
+  inside the deck's color identity, singleton (basics excepted), not the commander, max 99 cards. Not signed in? You can
+  still scan; the list is kept while you sign in.
+
+Limitations: OCR reads the printed title, so heavy glare, foil sheen, very stylised or non-English titles, and some
+showcase/borderless frames may need a second try, the "similar cards" picker or typing the name.
+
 ## Run locally
 
 ```bash
@@ -55,6 +80,7 @@ The session table (`user_sessions`) is created automatically on first start.
 | GET | `/api/auth/me` | → 200 user, 401 |
 | GET/POST | `/api/decks` | signed-in user's decks (401 when signed out) |
 | GET/PATCH/DELETE | `/api/decks/:id` | only the owner's decks (404 otherwise) |
+| GET | `/api/cards/match?q=&alts=` | Card Scanner: noisy/OCR text → best Scryfall card + confidence + alternates (rate limited) |
 | GET | `/api/cards/search?q=&colors=` | Scryfall search, Commander-legal, within a color identity |
 | POST | `/api/cards/lookup` | `{ names: string[] }` → prices, CMC, purchase links, legality |
 | GET | `/api/combos` | Commander Spellbook combo suggestions |

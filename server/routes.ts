@@ -12,7 +12,8 @@ import {
   type Deck,
   type PublicUser,
 } from "@shared/schema";
-import { normalizeScryfallCard, type ScryfallCard } from "@shared/cards";
+import { normalizeScryfallCard, type LookupCard, type ScryfallCard } from "@shared/cards";
+import { cardNameSimilarity, normalizeOcrText, queryVariants } from "@shared/card-match";
 import type { TwoCardCombo } from "@shared/brackets";
 
 const USER_AGENT = "CommanderForge/1.0";
@@ -71,7 +72,11 @@ function sendZodError(res: Response, error: z.ZodError, message = "Invalid reque
 }
 
 /** Tiny in-memory rate limiter for the auth endpoints (per IP). */
-function rateLimit(limit: number, windowMs: number) {
+function rateLimit(
+  limit: number,
+  windowMs: number,
+  message = "Too many attempts. Please wait a few minutes and try again.",
+) {
   const hits = new Map<string, { count: number; resetAt: number }>();
   return (req: Request, res: Response, next: NextFunction) => {
     const now = Date.now();
@@ -89,7 +94,7 @@ function rateLimit(limit: number, windowMs: number) {
     entry.count += 1;
     if (entry.count > limit) {
       res.setHeader("Retry-After", String(Math.ceil((entry.resetAt - now) / 1000)));
-      return res.status(429).json({ error: "Too many attempts. Please wait a few minutes and try again." });
+      return res.status(429).json({ error: message });
     }
     return next();
   };
@@ -101,6 +106,57 @@ function currentUser(req: Request): PublicUser {
 
 const deckIdSchema = z.string().min(1).max(64);
 
+const matchQuerySchema = z.object({
+  q: z.string().min(1).max(300),
+  alts: z.enum(["0", "1"]).optional(),
+});
+
+const CONFIDENT_MATCH = 0.82;
+
+class ScryfallError extends Error {
+  constructor(public status: number) {
+    super("Scryfall returned " + status);
+  }
+}
+
+/** Throws on rate limiting / outages so callers can tell "no match" from "Scryfall is unavailable". */
+function assertScryfallAvailable(upstream: globalThis.Response) {
+  if (upstream.status === 429 || upstream.status >= 500) throw new ScryfallError(upstream.status);
+}
+
+/** Names suggested by Scryfall's autocomplete (up to 20, best first). */
+async function autocompleteNames(query: string): Promise<string[]> {
+  const upstream = await scryfallFetch(SCRYFALL_API + "/cards/autocomplete?" + new URLSearchParams({ q: query }).toString());
+  assertScryfallAvailable(upstream);
+  if (!upstream.ok) return [];
+  const body = (await upstream.json()) as { data?: string[] };
+  return Array.isArray(body.data) ? body.data.filter((name) => typeof name === "string") : [];
+}
+
+/** Fuzzy name match. Returns null for "not found" and for "ambiguous". */
+async function fuzzyCard(query: string): Promise<ScryfallCard | null> {
+  const upstream = await scryfallFetch(SCRYFALL_API + "/cards/named?" + new URLSearchParams({ fuzzy: query }).toString());
+  assertScryfallAvailable(upstream);
+  if (upstream.status === 404 || upstream.status === 400) return null;
+  if (!upstream.ok) throw new ScryfallError(upstream.status);
+  return (await upstream.json()) as ScryfallCard;
+}
+
+async function collectionByName(names: string[]): Promise<ScryfallCard[]> {
+  if (!names.length) return [];
+  const upstream = await scryfallFetch(SCRYFALL_API + "/cards/collection", {
+    method: "POST",
+    body: JSON.stringify({ identifiers: names.slice(0, 20).map((name) => ({ name })) }),
+  });
+  assertScryfallAvailable(upstream);
+  if (!upstream.ok) return [];
+  const body = (await upstream.json()) as { data?: ScryfallCard[] };
+  const order = new Map(names.map((name, index) => [name.toLowerCase(), index]));
+  return (body.data ?? []).sort(
+    (a, b) => (order.get(a.name.toLowerCase()) ?? 99) - (order.get(b.name.toLowerCase()) ?? 99),
+  );
+}
+
 const lookupSchema = z.object({
   names: z.array(z.string().trim().min(1).max(200)).min(1).max(250),
 });
@@ -110,7 +166,18 @@ const inDeckCombosSchema = z.object({
   cards: z.array(z.string().trim().min(1).max(200)).max(150),
 });
 
+// Scryfall asks for at most ~10 requests per second: space every request we send
+// (from any route) at least 110 ms apart.
+const SCRYFALL_MIN_GAP_MS = 110;
+let scryfallGate: Promise<void> = Promise.resolve();
+function waitForScryfallSlot(): Promise<void> {
+  const turn = scryfallGate.then(() => new Promise<void>((resolve) => setTimeout(resolve, SCRYFALL_MIN_GAP_MS)));
+  scryfallGate = turn;
+  return turn;
+}
+
 async function scryfallFetch(url: string, init?: RequestInit) {
+  await waitForScryfallSlot();
   return fetch(url, {
     ...init,
     headers: {
@@ -439,6 +506,91 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       });
     } catch {
       return res.status(502).json({ error: "The card search failed. Please try again." });
+    }
+  });
+
+  // Match noisy text (OCR from the Card Scanner, or typed by hand) to real cards.
+  //   GET /api/cards/match?q=Sol%20Rimg[&alts=1]
+  // -> { query, confidence (0-1), confident, match, alternates }
+  // Tries Scryfall fuzzy matching on the text and trimmed variants of it, then
+  // autocomplete, and returns a few alternates when unsure (or when alts=1).
+  const matchLimiter = rateLimit(
+    120,
+    60 * 1000,
+    "You're scanning very fast. Please wait a few seconds and try again.",
+  );
+  app.get("/api/cards/match", matchLimiter, async (req, res) => {
+    const parsed = matchQuerySchema.safeParse(req.query);
+    if (!parsed.success) return res.status(400).json({ error: "Provide the card text to match in ?q=." });
+    const query = normalizeOcrText(parsed.data.q);
+    if (query.length < 2) {
+      return res.status(400).json({ error: "That doesn't look like a card name. Try again or type it." });
+    }
+    res.locals.suppressResponseBodyLogging = true;
+    try {
+      const variants = queryVariants(query);
+      let best: ScryfallCard | null = null;
+      for (const variant of variants.slice(0, 4)) {
+        best = await fuzzyCard(variant);
+        if (best) break;
+      }
+
+      const score = (name: string) => Math.max(...variants.map((variant) => cardNameSimilarity(variant, name)));
+      const wantAlternates = parsed.data.alts === "1";
+      let suggestions: string[] = [];
+      const addSuggestions = (names: string[]) => {
+        for (const name of names) if (!suggestions.includes(name)) suggestions.push(name);
+      };
+      if (!best || score(best.name) < 0.95 || wantAlternates) {
+        addSuggestions(await autocompleteNames(variants[0] ?? query));
+      }
+      if (!best && !suggestions.some((name) => score(name) >= CONFIDENT_MATCH)) {
+        // Misread text: autocomplete on the start of the name and on its longest word.
+        const first = variants[0] ?? query;
+        const tokens = first.split(" ");
+        const probes = [
+          tokens[0],
+          first.slice(0, Math.max(3, Math.ceil(first.length * 0.6))),
+          [...tokens].sort((a, b) => b.length - a.length)[0],
+        ].filter((probe, index, all) => probe && probe.length >= 3 && probe !== first && all.indexOf(probe) === index);
+        for (const probe of probes) {
+          addSuggestions(await autocompleteNames(probe));
+          if (suggestions.some((name) => score(name) >= CONFIDENT_MATCH)) break;
+        }
+      }
+      suggestions.sort((a, b) => score(b) - score(a));
+
+      if (!best && suggestions.length && score(suggestions[0]) >= 0.45) {
+        best = await fuzzyCard(suggestions[0]);
+        if (!best) best = (await collectionByName([suggestions[0]]))[0] ?? null;
+      }
+
+      if (!best) {
+        return res.json({ query, confidence: 0, confident: false, match: null, alternates: [] });
+      }
+
+      const confidence = score(best.name);
+      const confident = confidence >= CONFIDENT_MATCH;
+      let alternates: LookupCard[] = [];
+      if (!confident || wantAlternates) {
+        const names = suggestions
+          .filter((name) => name.toLowerCase() !== best!.name.toLowerCase())
+          .slice(0, 4);
+        alternates = (await collectionByName(names)).map(normalizeScryfallCard);
+      }
+      return res.json({
+        query,
+        confidence: Math.round(confidence * 100) / 100,
+        confident,
+        match: normalizeScryfallCard(best),
+        alternates,
+      });
+    } catch (error) {
+      if (error instanceof ScryfallError && error.status === 429) {
+        res.setHeader("Retry-After", "5");
+        return res.status(429).json({ error: "Scryfall is busy right now. Wait a few seconds and scan again." });
+      }
+      return res.status(502).json({ error: "Scryfall could not be reached. Please try again." });
     }
   });
 

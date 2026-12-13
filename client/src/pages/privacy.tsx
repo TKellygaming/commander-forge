@@ -1,7 +1,7 @@
 import { Nav } from "@/components/nav";
 import { Card } from "@/components/ui/card";
 
-const LAST_UPDATED = "December 12, 2026";
+const LAST_UPDATED = "December 13, 2026";
 
 export default function Privacy() {
   return (
@@ -24,6 +24,11 @@ export default function Privacy() {
               </li>
               <li>
                 <strong>A session cookie</strong> that keeps you signed in. We don't use advertising or tracking cookies.
+              </li>
+              <li>
+                <strong>Card Scanner:</strong> camera images and photos are read inside your browser and are never
+                uploaded or stored. Only the card name that was read is sent to our server to look the card up on
+                Scryfall. Your scanned-cards list stays in your browser's session storage.
               </li>
               <li>
                 <strong>On your device:</strong> unsaved drafts are kept in your browser's local storage until you save

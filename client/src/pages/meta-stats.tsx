@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "wouter";
 import { useMutation } from "@tanstack/react-query";
 import { Nav } from "@/components/nav";
 import { Card } from "@/components/ui/card";
@@ -98,7 +99,8 @@ export default function MetaStats() {
               data-testid="input-decklist"
             />
             <p className="text-xs text-muted-foreground">
-              One card per line. Exports from Moxfield, Archidekt and MTGO work. Card scanning with your camera is coming soon.
+              One card per line. Exports from Moxfield, Archidekt and MTGO work. Have the cards in your hand? Use the{" "}
+              <Link href="/scanner" className="text-secondary underline underline-offset-2">Card Scanner</Link> to read them with your camera.
             </p>
           </div>
           <div className="space-y-2">
